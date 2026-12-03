@@ -1,19 +1,19 @@
 ---
 eip: TBD
 title: leanSPHINCS Transactions
-description: An EIP-1559 transaction whose sender signs with the leanSPHINCS hash-based signature
+description: A blob-capable EIP-4844 transaction whose sender signs with the leanSPHINCS hash-based signature
 author: Justin Florentine (@jflo)
 discussions-to: TBD
 status: Draft
 type: Standards Track
 category: Core
 created: 2026-12-03
-requires: 1559, 2718, 2930
+requires: 1559, 2718, 2930, 4844, 7594
 ---
 
 ## Abstract
 
-This EIP adds an [EIP-2718](./eip-2718.md) transaction type that is an [EIP-1559](./eip-1559.md) transaction signed with leanSPHINCS instead of secp256k1 ECDSA. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
+This EIP adds an [EIP-2718](./eip-2718.md) transaction type that is an [EIP-4844](./eip-4844.md) blob transaction signed with leanSPHINCS instead of secp256k1 ECDSA. Unlike an EIP-4844 transaction, it may carry no blobs, so it also serves ordinary calls and transfers. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
 
 ## Motivation
 
@@ -24,7 +24,7 @@ Proposals that address this, such as [EIP-8141](./eip-8141.md), [EIP-8197](./eip
 This EIP is the smallest change that lets a user hold funds behind a signature that doesn't depend on elliptic curves:
 
 - One fixed scheme, with no scheme identifier, negotiation or agility.
-- The fields of the EIP-1559 transaction, so clients reuse its decoding, fee and validation logic.
+- The fields of the EIP-4844 transaction, so clients reuse its decoding, fee, blob and validation logic, and rollups can post blobs from accounts that don't depend on elliptic curves.
 - No new state, precompile or opcode.
 
 ## Specification
@@ -78,29 +78,51 @@ The signature is, in order:
 
 ### Transaction
 
-The [EIP-2718](./eip-2718.md) `TransactionType` is `LEANSPHINCS_TX_TYPE`, and the `TransactionPayload` is `rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, destination, amount, data, access_list, public_key, signature])`.
+The [EIP-2718](./eip-2718.md) `TransactionType` is `LEANSPHINCS_TX_TYPE`, and the `TransactionPayload` is `rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, to, value, data, access_list, max_fee_per_blob_gas, blob_versioned_hashes, public_key, signature])`.
 
-The first nine fields, and their encoding and meaning, are those of [EIP-1559](./eip-1559.md), including the empty `destination` of a contract creation.
+The first eleven fields, and their encoding and meaning, are those of [EIP-4844](./eip-4844.md). `to` must not be `nil`.
 
-`public_key` is the sender's leanSPHINCS public key. `signature` is a leanSPHINCS signature by that key over `keccak256(LEANSPHINCS_TX_TYPE || rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, destination, amount, data, access_list]))`.
+`public_key` is the sender's leanSPHINCS public key. `signature` is a leanSPHINCS signature by that key over `keccak256(LEANSPHINCS_TX_TYPE || rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, to, value, data, access_list, max_fee_per_blob_gas, blob_versioned_hashes]))`.
 
 The sender is `keccak256(LEANSPHINCS_SCHEME || public_key)[12:]`.
 
 The [EIP-2718](./eip-2718.md) `ReceiptPayload` is `rlp([status, cumulative_transaction_gas_used, logs_bloom, logs])`.
 
+### Blob transaction rules
+
+Every rule that EIP-4844, and any later EIP, applies to transactions of type `BLOB_TX_TYPE` also applies to this type, with one exception: `blob_versioned_hashes` may be empty. This covers the blob gas price and limits, the versioned hash format, block validity and the `BLOBHASH` opcode.
+
+A transaction with no blobs uses no blob gas, but `max_fee_per_blob_gas` is still checked against the blob base fee.
+
+### Network form
+
+On the network, the transaction takes the [EIP-7594](./eip-7594.md) form `rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])` with `LEANSPHINCS_TX_TYPE` in place of `BLOB_TX_TYPE`. Nodes validate and relay it as they do a type `0x03` transaction. A transaction with no blobs has empty `blobs`, `commitments` and `cell_proofs`.
+
 ### Validity
 
-The transaction is invalid if `public_key` is not exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes, `signature` is not exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes, or the signature doesn't verify. Every other rule is that of an EIP-1559 transaction.
+The transaction is invalid if `public_key` is not exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes, `signature` is not exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes, or the signature doesn't verify. Every other rule is that of an EIP-4844 transaction, except for the empty blob list above.
 
 ### Gas
 
-The intrinsic gas is that of an EIP-1559 transaction with the same fields, plus `LEANSPHINCS_VERIFY_GAS`. `public_key || signature` counts as calldata in every calldata pricing rule in force.
+The intrinsic gas is that of an EIP-4844 transaction with the same fields, plus `LEANSPHINCS_VERIFY_GAS`. `public_key || signature` counts as calldata in every calldata pricing rule in force. Blob gas is charged as for an EIP-4844 transaction.
 
 ## Rationale
 
-### EIP-1559's fields
+### EIP-4844's fields
 
-The EIP-1559 transaction is the most widely implemented typed transaction. Keeping its fields means the only new code is the signature check and the sender derivation. It also keeps secp256k1 out of the transaction entirely: there are no authorizations to sign.
+The EIP-4844 transaction has the fields of the EIP-1559 transaction, plus blobs. Building on it gives leanSPHINCS accounts both ordinary transactions and blobs, with one new type. Rollup batchers are long-lived, high-value keys, and blobs are what they post, so they are among the accounts that most need a signature that doesn't depend on elliptic curves. Keeping EIP-4844's fields means the only new code is the signature check and the sender derivation. It also keeps secp256k1 out of the transaction entirely: there are no authorizations to sign.
+
+### An empty blob list
+
+EIP-4844 requires at least one blob. Under that rule, a leanSPHINCS account couldn't send a plain transfer or call. Allowing an empty list makes this type cover every transaction except contract creation. Every other blob rule stays as it is.
+
+### No contract creation
+
+EIP-4844 requires a non-nil `to`, and this EIP keeps that rule. A leanSPHINCS account deploys contracts through a factory contract.
+
+### One network form
+
+A transaction of this type always uses the EIP-7594 wrapper, even when it carries no blobs. Nodes then handle every transaction of this type the same way. A transaction is already over 7 kB because of its signature, so relaying it the way blob transactions are relayed is reasonable.
 
 ### A public key field
 
@@ -125,6 +147,8 @@ A scheme identifier and a variable-length signature would make this EIP a smalle
 This EIP adds a transaction type and changes no existing one.
 
 Software that assumes every sender can be recovered from an ECDSA signature, or that reads `v`, `r`, `s` or `yParity`, needs to handle the new type. JSON-RPC methods return `publicKey` and `signature` in place of those fields.
+
+Software that recognizes blob transactions by type `0x03`, such as blob transaction pools, blob fee accounting and beacon-node blob sidecar handling, needs to recognize this type too.
 
 A leanSPHINCS account has no secp256k1 key. It can't sign messages checked with `ecrecover`, such as [EIP-2612](./eip-2612.md) permits or [EIP-712](./eip-712.md) orders.
 
