@@ -13,7 +13,7 @@ requires: 1559, 2718, 2930, 4844, 7594
 
 ## Abstract
 
-This EIP adds an [EIP-2718](./eip-2718.md) transaction type that is an [EIP-4844](./eip-4844.md) blob transaction signed with leanSPHINCS instead of secp256k1 ECDSA. Unlike an EIP-4844 transaction, it may carry no blobs, so it also serves ordinary calls and transfers. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
+This EIP adds an [EIP-2718](./eip-2718.md) transaction type that is an [EIP-4844](./eip-4844.md) blob transaction signed with leanSPHINCS instead of secp256k1 ECDSA. Unlike an EIP-4844 transaction, it may carry no blobs, and a transaction without blobs may create a contract. It therefore also serves every use of an [EIP-1559](./eip-1559.md) transaction. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
 
 ## Motivation
 
@@ -80,7 +80,7 @@ The signature is, in order:
 
 The [EIP-2718](./eip-2718.md) `TransactionType` is `LEANSPHINCS_TX_TYPE`, and the `TransactionPayload` is `rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, to, value, data, access_list, max_fee_per_blob_gas, blob_versioned_hashes, public_key, signature])`.
 
-The first eleven fields, and their encoding and meaning, are those of [EIP-4844](./eip-4844.md). `to` must not be `nil`.
+The first eleven fields, and their encoding and meaning, are those of [EIP-4844](./eip-4844.md), except for `to`. `to` may be `nil`, encoded as an empty byte string as in EIP-1559, only if `blob_versioned_hashes` is empty. A transaction with a `nil` `to` is a contract creation, under every rule that applies to a contract-creating EIP-1559 transaction.
 
 `public_key` is the sender's leanSPHINCS public key. `signature` is a leanSPHINCS signature by that key over `keccak256(LEANSPHINCS_TX_TYPE || rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, to, value, data, access_list, max_fee_per_blob_gas, blob_versioned_hashes]))`.
 
@@ -90,7 +90,7 @@ The [EIP-2718](./eip-2718.md) `ReceiptPayload` is `rlp([status, cumulative_trans
 
 ### Blob transaction rules
 
-Every rule that EIP-4844, and any later EIP, applies to transactions of type `BLOB_TX_TYPE` also applies to this type, with one exception: `blob_versioned_hashes` may be empty. This covers the blob gas price and limits, the versioned hash format, block validity and the `BLOBHASH` opcode.
+Every rule that EIP-4844, and any later EIP, applies to transactions of type `BLOB_TX_TYPE` also applies to this type, with two exceptions: `blob_versioned_hashes` may be empty, and `to` may then be `nil`. This covers the blob gas price and limits, the versioned hash format, block validity and the `BLOBHASH` opcode.
 
 A transaction with no blobs uses no blob gas, but `max_fee_per_blob_gas` is still checked against the blob base fee.
 
@@ -100,11 +100,11 @@ On the network, the transaction takes the [EIP-7594](./eip-7594.md) form `rlp([t
 
 ### Validity
 
-The transaction is invalid if `public_key` is not exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes, `signature` is not exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes, or the signature doesn't verify. Every other rule is that of an EIP-4844 transaction, except for the empty blob list above.
+The transaction is invalid if `public_key` is not exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes, `signature` is not exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes, or the signature doesn't verify. Every other rule is that of an EIP-4844 transaction, except for the two exceptions above.
 
 ### Gas
 
-The intrinsic gas is that of an EIP-4844 transaction with the same fields, plus `LEANSPHINCS_VERIFY_GAS`. `public_key || signature` counts as calldata in every calldata pricing rule in force. Blob gas is charged as for an EIP-4844 transaction.
+The intrinsic gas is that of an EIP-1559 transaction with the same `to`, `data` and `access_list`, plus `LEANSPHINCS_VERIFY_GAS`. For a contract creation, this includes the creation and initcode costs. `public_key || signature` counts as calldata in every calldata pricing rule in force. Blob gas is charged as for an EIP-4844 transaction.
 
 ## Rationale
 
@@ -114,11 +114,13 @@ The EIP-4844 transaction has the fields of the [EIP-1559](./eip-1559.md) transac
 
 ### An empty blob list
 
-EIP-4844 requires at least one blob. Under that rule, a leanSPHINCS account couldn't send a plain transfer or call. Allowing an empty list makes this type cover every transaction except contract creation. Every other blob rule stays as it is.
+EIP-4844 requires at least one blob. Under that rule, a leanSPHINCS account couldn't send a plain transfer or call. Allowing an empty list lets this type serve ordinary calls and transfers. Every other blob rule stays as it is.
 
-### No contract creation
+### Contract creation only without blobs
 
-EIP-4844 requires a non-nil `to`, and this EIP keeps that rule. A leanSPHINCS account deploys contracts through a factory contract.
+EIP-4844 requires a non-nil `to`, so a blob transaction can't create a contract. Keeping that rule would leave a leanSPHINCS account only factory contracts for deployment. A constructor called through a factory sees the factory as `msg.sender`, which breaks the common pattern of making the deployer the owner.
+
+This EIP allows a `nil` `to` only when the transaction carries no blobs. A transaction without blobs then behaves exactly as an EIP-1559 transaction does, contract creation included. A transaction with blobs behaves exactly as an EIP-4844 transaction does. No transaction both creates a contract and carries blobs, a combination that no existing transaction type defines.
 
 ### One network form
 
