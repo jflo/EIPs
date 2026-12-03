@@ -43,19 +43,36 @@ This EIP is the smallest change that lets a user hold funds behind a signature t
 
 ### Signature scheme
 
-leanSPHINCS is the stateless hash-based signature specified by the leanEthereum project. It follows the layout of FIPS 205 (SLH-DSA), with these parameters:
+leanSPHINCS is SLH-DSA (FIPS 205) on Keccak-256, with WOTS+C as its one-time signature and a hypertree whose layers have different heights. This EIP uses the instance defined in `formal/Statement/LeanSphincs.lean` of the leanEthereum leanVM repository, at commit `1fa345a96d388d247e2ca0f110479b9ac328b4bc`:
 
 | Parameter | Value |
 |---|---|
-| Hash | Keccak-256, truncated to `n = 16` bytes |
-| Few-time layer | FORS, 24 trees of height 10 |
-| One-time layer | WOTS+C, `w = 2`, 64 chains, digit sum 128 |
-| Hypertree | 3 layers of heights 8, 8 and 10 |
-| Lifetime | at most 2^30 signatures per key |
-| Public key | `PK.seed` (16 bytes) `||` `PK.root` (16 bytes) |
+| Hash | `Trunc_16(Keccak-256(PK.seed ‖ ADRS ‖ M))`, with `ADRS` the 32-byte FIPS 205 address |
+| Digest size `n` | 16 bytes |
+| FORS | `k = 24` trees of height `a = 10` |
+| Hypertree | `d = 3` layers of heights 8, 8 and 10 from the bottom, so `h = 26` |
+| WOTS+C | `v = 64` chains of 4 positions, digit sum `T = 128`, a 32-bit counter |
+| Signature limit | 1,182,000,000 signatures per key, a little over 2^30 |
+| Secret key | `SK.seed`, 32 bytes |
+| Public key | `PK.seed` (16 bytes) `‖` `PK.root` (16 bytes) |
 | Message | 32 bytes |
 | Signature | 7,740 bytes |
 | Verification | 515 Keccak-f[1600] permutations |
+
+The construction:
+
+- **Keys.** `PK.seed = Trunc_16(Keccak-256("leanSPHINCS" ‖ SK.seed ‖ 0))` and `SK.prf = Keccak-256("leanSPHINCS" ‖ SK.seed ‖ 1)`. `PK.root` is the root of the top tree.
+- **Randomizer.** `R = PRF_msg(SK.prf, PK.seed, M')`, where `M' = 0x00 ‖ 11 ‖ "leanSPHINCS" ‖ M` is pure SLH-DSA's framing of the message `M`. Signing is deterministic.
+- **Digest.** `H_msg(R, PK.seed, PK.root, M)` is two hash calls on `R ‖ PK.seed ‖ PK.root ‖ M` and a big-endian counter. As in FIPS 205 Algorithm 19, its first 34 bytes give one leaf in each of the 24 FORS trees and an index `idx < 2^26`.
+- **FORS.** The FORS public key is the hash of the 24 tree roots. The bottom one-time key signs it.
+- **Hypertree.** `idx` selects one one-time key on each layer. Each layer's key signs the root of the tree below it, and the top tree's root is `PK.root`.
+- **WOTS+C.** The signer picks the least counter `c < 2^32` whose encoding hash, at address type 7, is a codeword with digit sum `T`.
+
+The signature is, in order:
+
+1. `R`, 16 bytes.
+2. For each of the 24 FORS trees: the selected leaf's secret and its 10-node authentication path, 4,224 bytes in total.
+3. For each hypertree layer, bottom first: the 4-byte counter, the 64 chain values and the layer's authentication path. The layers take 1,156, 1,156 and 1,188 bytes.
 
 `leanSPHINCS.verify(public_key, message, signature)` returns true if the signature is valid. Every 32-byte string is a well-formed public key.
 
@@ -113,21 +130,23 @@ A leanSPHINCS account has no secp256k1 key. It can't sign messages checked with 
 
 ## Test Cases
 
-TBD. Test vectors will be generated from the leanSPHINCS known-answer fixtures, once the parameter set is final.
+TBD. Test vectors will be generated from the leanSPHINCS known-answer fixtures at the pinned commit.
 
 ## Security Considerations
 
 ### Signature security
 
-leanSPHINCS targets strong unforgeability (SUF-CMA) at NIST category 1, based only on the security of Keccak-256. It needs no elliptic-curve or lattice assumption. Because the signature is strongly unforgeable, a third party can't produce a second valid signature, and so can't change the transaction hash. The signer can produce several valid signatures for the same payload, as with ECDSA.
+leanSPHINCS is strongly unforgeable (SUF-CMA) in the random-permutation model for Keccak-f[1600]. Consider an adversary that makes at most `q` permutation calls and at most 1,182,000,000 signing requests. It forges with probability at most `(q + 2^19) · 2^-127`. This bound is the end statement `Sphincs.LeanSphincsStronglyUnforgeable` of the pinned Lean file, and it is machine-checked in Lean 4.
 
-### Lifetime
+The scheme needs no elliptic-curve or lattice assumption. Because the signature is strongly unforgeable, a third party can't produce a second valid signature, and so can't change the transaction hash. Signing is deterministic, so an honest signer produces one signature per payload.
 
-A key signs at most 2^30 messages before security degrades. A transaction's nonce doesn't bound this, because a signer can sign many transactions with the same nonce, and the same key may sign other messages. Wallets must count signatures and move to a new key before the limit.
+### Signature limit
+
+The bound covers at most 1,182,000,000 signatures per key. Nothing enforces that limit, and a key used past it is not covered. A transaction's nonce doesn't bound it, because a signer can sign many transactions with the same nonce, and the same key may sign other messages. Wallets must count signatures and move to a new key before the limit.
 
 ### Parameter set
 
-The upstream implementation states that its parameter set is not final. This EIP must pin an exact parameter set and reference implementation before it leaves Draft. Any change to the parameters changes `LEANSPHINCS_SIGNATURE_SIZE`, `LEANSPHINCS_VERIFY_GAS` and the test vectors.
+This EIP pins the instance at leanVM commit `1fa345a96d388d247e2ca0f110479b9ac328b4bc`. Upstream says the parameter set may still change. Moving to a later instance changes the pinned commit, and possibly `LEANSPHINCS_SIGNATURE_SIZE`, `LEANSPHINCS_VERIFY_GAS` and the test vectors.
 
 ### Denial of service
 
