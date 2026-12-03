@@ -110,7 +110,7 @@ The intrinsic gas is that of an EIP-4844 transaction with the same fields, plus 
 
 ### EIP-4844's fields
 
-The EIP-4844 transaction has the fields of the EIP-1559 transaction, plus blobs. Building on it gives leanSPHINCS accounts both ordinary transactions and blobs, with one new type. Rollup batchers are long-lived, high-value keys, and blobs are what they post, so they are among the accounts that most need a signature that doesn't depend on elliptic curves. Keeping EIP-4844's fields means the only new code is the signature check and the sender derivation. It also keeps secp256k1 out of the transaction entirely: there are no authorizations to sign.
+The EIP-4844 transaction has the fields of the [EIP-1559](./eip-1559.md) transaction, plus blobs. Building on it gives leanSPHINCS accounts both ordinary transactions and blobs, with one new type. Rollup batchers are long-lived, high-value keys, and blobs are what they post, so they are among the accounts that most need a signature that doesn't depend on elliptic curves. Keeping EIP-4844's fields means the only new code is the signature check and the sender derivation. It also keeps secp256k1 out of the transaction entirely: there are no authorizations to sign.
 
 ### An empty blob list
 
@@ -150,7 +150,7 @@ Software that assumes every sender can be recovered from an ECDSA signature, or 
 
 Software that recognizes blob transactions by type `0x03`, such as blob transaction pools, blob fee accounting and beacon-node blob sidecar handling, needs to recognize this type too.
 
-A leanSPHINCS account has no secp256k1 key. It can't sign messages checked with `ecrecover`, such as [EIP-2612](./eip-2612.md) permits or [EIP-712](./eip-712.md) orders.
+A leanSPHINCS account has no secp256k1 key. It can't sign messages checked with `ecrecover`, such as [ERC-2612](./eip-2612.md) permits or [EIP-712](./eip-712.md) orders.
 
 ## Test Cases
 
