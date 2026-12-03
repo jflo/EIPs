@@ -1,19 +1,19 @@
 ---
 eip: TBD
 title: leanSPHINCS Transactions
-description: An EIP-7702-shaped transaction type whose sender signs with the leanSPHINCS hash-based signature
+description: An EIP-1559 transaction whose sender signs with the leanSPHINCS hash-based signature
 author: Justin Florentine (@jflo)
 discussions-to: TBD
 status: Draft
 type: Standards Track
 category: Core
 created: 2026-12-03
-requires: 1559, 2718, 2930, 3607, 7623, 7702
+requires: 1559, 2718, 2930
 ---
 
 ## Abstract
 
-This EIP adds an [EIP-2718](./eip-2718.md) transaction type that has the same fields as the [EIP-7702](./eip-7702.md) set-code transaction, except that the sender signs with leanSPHINCS instead of secp256k1 ECDSA. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
+This EIP adds an [EIP-2718](./eip-2718.md) transaction type that is an [EIP-1559](./eip-1559.md) transaction signed with leanSPHINCS instead of secp256k1 ECDSA. leanSPHINCS is a stateless hash-based signature built only on Keccak-256. The transaction carries the sender's 32-byte public key and a 7,740-byte signature in place of `signature_y_parity`, `signature_r` and `signature_s`. The sender's address is the hash of the public key.
 
 ## Motivation
 
@@ -24,7 +24,7 @@ Proposals that address this, such as [EIP-8141](./eip-8141.md), [EIP-8197](./eip
 This EIP is the smallest change that lets a user hold funds behind a signature that doesn't depend on elliptic curves:
 
 - One fixed scheme, with no scheme identifier, negotiation or agility.
-- The field layout of the newest transaction type, so clients reuse its decoding, fee and validation logic.
+- The fields of the EIP-1559 transaction, so clients reuse its decoding, fee and validation logic.
 - No new state, precompile or opcode.
 
 ## Specification
@@ -59,60 +59,31 @@ leanSPHINCS is the stateless hash-based signature specified by the leanEthereum 
 
 `leanSPHINCS.verify(public_key, message, signature)` returns true if the signature is valid. Every 32-byte string is a well-formed public key.
 
-### Transaction payload
+### Transaction
 
-The transaction is `LEANSPHINCS_TX_TYPE || rlp(payload)`, where `payload` is:
+The [EIP-2718](./eip-2718.md) `TransactionType` is `LEANSPHINCS_TX_TYPE`, and the `TransactionPayload` is `rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, destination, amount, data, access_list, public_key, signature])`.
 
-```
-[chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit,
- destination, value, data, access_list, authorization_list,
- public_key, signature]
-```
+The first nine fields, and their encoding and meaning, are those of [EIP-1559](./eip-1559.md), including the empty `destination` of a contract creation.
 
-The first ten fields, and their encoding and meaning, are those of [EIP-7702](./eip-7702.md). The last two replace `signature_y_parity, signature_r, signature_s`:
+`public_key` is the sender's leanSPHINCS public key. `signature` is a leanSPHINCS signature by that key over `keccak256(LEANSPHINCS_TX_TYPE || rlp([chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit, destination, amount, data, access_list]))`.
 
-- `public_key`: the sender's leanSPHINCS public key, exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes.
-- `signature`: exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes.
+The sender is `keccak256(LEANSPHINCS_SCHEME || public_key)[12:]`.
 
-### Signing hash
-
-```
-signing_hash = keccak256(LEANSPHINCS_TX_TYPE || rlp([
-    chain_id, nonce, max_priority_fee_per_gas, max_fee_per_gas, gas_limit,
-    destination, value, data, access_list, authorization_list]))
-```
-
-### Sender
-
-```
-sender = keccak256(LEANSPHINCS_SCHEME || public_key)[12:]
-```
+The [EIP-2718](./eip-2718.md) `ReceiptPayload` is `rlp([status, cumulative_transaction_gas_used, logs_bloom, logs])`.
 
 ### Validity
 
-A transaction is invalid if any of these hold:
-
-1. `len(public_key) != LEANSPHINCS_PUBLIC_KEY_SIZE` or `len(signature) != LEANSPHINCS_SIGNATURE_SIZE`.
-2. `leanSPHINCS.verify(public_key, signing_hash, signature)` is false.
-3. Any rule of [EIP-7702](./eip-7702.md) for set-code transactions applies, with one exception: `authorization_list` may be empty.
-
-The sender's nonce, balance and code are checked as for any transaction, including [EIP-3607](./eip-3607.md) as amended by EIP-7702. Each authorization in `authorization_list` is processed exactly as in EIP-7702, and keeps its secp256k1 signature.
+The transaction is invalid if `public_key` is not exactly `LEANSPHINCS_PUBLIC_KEY_SIZE` bytes, `signature` is not exactly `LEANSPHINCS_SIGNATURE_SIZE` bytes, or the signature doesn't verify. Every other rule is that of an EIP-1559 transaction.
 
 ### Gas
 
-The intrinsic gas is the EIP-7702 intrinsic gas plus `LEANSPHINCS_VERIFY_GAS`.
-
-`public_key || signature` counts as calldata in every calldata pricing rule in force, including [EIP-2028](./eip-2028.md) and the [EIP-7623](./eip-7623.md) floor.
-
-### Receipt
-
-The receipt is `rlp([status, cumulative_transaction_gas_used, logs_bloom, logs])`, as for EIP-7702.
+The intrinsic gas is that of an EIP-1559 transaction with the same fields, plus `LEANSPHINCS_VERIFY_GAS`. `public_key || signature` counts as calldata in every calldata pricing rule in force.
 
 ## Rationale
 
-### The newest type's layout
+### EIP-1559's fields
 
-Copying the EIP-7702 layout lets clients reuse its decoder, fee handling and authorization processing, and change only the signature fields. EIP-7702 requires at least one authorization, which would force every transaction of this type to carry a secp256k1 signature. This EIP drops that requirement and keeps every other EIP-7702 rule, including the non-nil `destination`. A leanSPHINCS account deploys contracts through a factory.
+The EIP-1559 transaction is the most widely implemented typed transaction. Keeping its fields means the only new code is the signature check and the sender derivation. It also keeps secp256k1 out of the transaction entirely: there are no authorizations to sign.
 
 ### A public key field
 
@@ -126,7 +97,7 @@ An address is a 160-bit hash of the public key, prefixed with `LEANSPHINCS_SCHEM
 
 Verification costs 515 Keccak permutations. `LEANSPHINCS_VERIFY_GAS` prices each one at about 30 gas, the base cost of the `KECCAK256` opcode. This constant needs benchmarks across clients before the EIP leaves Draft.
 
-The signature is far larger than an ECDSA signature, and it costs the network what calldata costs: bandwidth and history. It is therefore priced as calldata. Under EIP-7623, a plain transfer of this type costs about 332,000 gas, against 21,000 for an ECDSA transfer. That price is the cost of a standalone hash-based signature. Aggregation, as in EIP-8288, is the way to bring it down, and is out of scope here.
+The signature is far larger than an ECDSA signature, and it costs the network what calldata costs: bandwidth and history. It is therefore priced as calldata. Under the calldata floor of [EIP-7623](./eip-7623.md), a plain transfer of this type costs about 332,000 gas, against 21,000 for an ECDSA transfer. That price is the cost of a standalone hash-based signature. Aggregation, as in EIP-8288, is the way to bring it down, and is out of scope here.
 
 ### No scheme agility
 
@@ -138,7 +109,7 @@ This EIP adds a transaction type and changes no existing one.
 
 Software that assumes every sender can be recovered from an ECDSA signature, or that reads `v`, `r`, `s` or `yParity`, needs to handle the new type. JSON-RPC methods return `publicKey` and `signature` in place of those fields.
 
-A leanSPHINCS account has no secp256k1 key. It can't sign ECDSA messages checked with `ecrecover`, such as [EIP-2612](./eip-2612.md) permits or [EIP-712](./eip-712.md) orders, and it can't be the authority of an EIP-7702 authorization.
+A leanSPHINCS account has no secp256k1 key. It can't sign messages checked with `ecrecover`, such as [EIP-2612](./eip-2612.md) permits or [EIP-712](./eip-712.md) orders.
 
 ## Test Cases
 
@@ -157,10 +128,6 @@ A key signs at most 2^30 messages before security degrades. A transaction's nonc
 ### Parameter set
 
 The upstream implementation states that its parameter set is not final. This EIP must pin an exact parameter set and reference implementation before it leaves Draft. Any change to the parameters changes `LEANSPHINCS_SIGNATURE_SIZE`, `LEANSPHINCS_VERIFY_GAS` and the test vectors.
-
-### Authorizations
-
-`authorization_list` entries keep their secp256k1 signatures. This EIP protects the sender's own account, but not the authorities it delegates for.
 
 ### Denial of service
 
