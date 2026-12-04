@@ -144,6 +144,81 @@ The signature is far larger than an ECDSA signature, and it costs the network wh
 
 A scheme identifier and a variable-length signature would make this EIP a smaller copy of EIP-8197 or EIP-8202. A single fixed scheme keeps every size and cost a constant. A later scheme gets a new type, or moves to one of those frameworks.
 
+### Costs and tradeoffs
+
+The gas figures in this section follow from the specification. The time, memory and adoption figures are rough estimates for discussion. They depend on client implementations and network conditions, and need measurement before the EIP leaves Draft.
+
+#### Transaction size
+
+The signature makes up about 99% of a transfer's bytes:
+
+| | EIP-1559 transfer | leanSPHINCS transfer |
+|---|---|---|
+| Authentication bytes | 65 (`y_parity`, `r`, `s`) | 7,772 (`public_key`, `signature`) |
+| Encoded transaction | about 115 bytes | about 7,840 bytes |
+| Gas | 21,000 | about 332,000 |
+
+The public key is only 32 bytes. Storing it in state once, as proposals for lattice schemes do to avoid resending large keys, would save almost nothing here.
+
+#### Fees
+
+The signature looks random, so nearly every byte is nonzero and costs 40 gas under the EIP-7623 floor. A plain transfer therefore costs about 16 times an ECDSA transfer, whatever the base fee. `LEANSPHINCS_VERIFY_GAS` is less than 5% of that, and the floor absorbs it.
+
+The overhead shrinks as execution grows. For a call whose execution costs more than about 170,000 gas, the floor no longer applies, and the overhead is the standard calldata cost plus verification, about 140,000 gas.
+
+Calldata repricing hits this type hardest. Under the 64-gas-per-byte floor proposed in [EIP-7976](./eip-7976.md), a transfer would cost about 518,000 gas, about 25 times an ECDSA transfer.
+
+#### Block capacity
+
+A block holds about one sixteenth as many leanSPHINCS transfers as ECDSA transfers. At a 60 million gas limit, that is about 180 per block instead of about 2,850. If every block were full of them, the chain would carry about 1.3 million transfers a day, around mainnet's daily transaction count in 2025. Most transactions also execute code, so the real ceiling is lower.
+
+Gas, not size, is the binding limit. The calldata floor caps a block at about 1.5 MB of calldata at a 60 million gas limit, well under the 10 MiB cap of [EIP-7934](./eip-7934.md).
+
+#### Bandwidth and propagation
+
+The signature bytes sit in the execution payload. Every node downloads all of them on the critical path before it can attest, while PeerDAS lets nodes sample blob data instead. Signatures are also effectively random, so the Snappy compression used by devp2p and consensus gossip gains nothing on them, while ordinary calldata usually compresses.
+
+This EIP doesn't raise the worst case. EIP-7623 already allows a block of about 1.5 MB of calldata at a 60 million gas limit. What changes is that every transaction of this type sits close to that worst case, rather than only rare data-heavy ones. Blocks with many of these transactions are several times larger than typical blocks today, and take longer to propagate.
+
+In the transaction pool:
+
+- Relaying the type the way blob transactions are relayed means peers announce hashes and fetch on request, which adds a round trip before a peer holds the transaction.
+- A pool of a given number of transactions needs about 70 times the memory. Pools that count capacity in fixed slots of 32 kB see no change in slot count, so their memory use rises without any limit being reached.
+- Clients that handle the type in their blob pool also apply that pool's policy to plain transfers. That policy can include larger replacement fee bumps, fewer pending transactions per sender and no nonce gaps. These are client choices, not consensus rules.
+
+#### History
+
+Each transaction adds about 7.8 kB to block bodies forever, or until [EIP-4444](./eip-4444.md) history expiry lets nodes drop them. Archives keep them regardless. The calldata floor bounds the worst case at about 10.8 GB a day at a 60 million gas limit, the same bound as today. A more plausible case: if 150,000 transactions a day used this type, history would grow by about 1.2 GB a day, or about 430 GB a year.
+
+State doesn't grow. The type adds no state, and an address is still 20 bytes.
+
+#### Verification and signing
+
+Verification is 515 Keccak-f[1600] permutations. At roughly 0.3 µs per permutation on a current x86 core, that is about 0.15 to 0.2 ms, a few times the cost of a libsecp256k1 recovery. `LEANSPHINCS_VERIFY_GAS` charges about the same gas per unit of time as the `ECRECOVER` precompile. A full block of about 180 transfers needs about 30 ms of verification. Clients can spread that across cores and verify at pool admission instead.
+
+A zkEVM prover must prove the same 515 permutations per transaction. Keccak is one of the most expensive operations to prove, so this type costs provers far more, relative to its gas, than an ECDSA transaction does.
+
+Signing is far heavier than verification. A signer builds 24 FORS trees of 1,024 leaves, plus the bottom two hypertree trees, at a few hundred thousand Keccak calls per signature. The top tree is the same for every signature, so a signer can compute it once and cache it. This should take a fraction of a second on a laptop. On a hardware wallet's microcontroller it could take tens of seconds. A 7.7 kB signature also doesn't fit in one QR code, so air-gapped wallets need animated or multi-part codes.
+
+#### Migration
+
+An existing account can't adopt this scheme. A user creates a new address and moves each asset to it in a separate ECDSA transaction: ether, each token, each NFT, every approval, ENS records, and ownership of any contract that names the old address. The old secp256k1 key stays valid. Funds left behind stay exposed. Rotating an existing account to a hash-based key needs account abstraction or [EIP-7702](./eip-7702.md)-style delegation, which this EIP avoids on purpose.
+
+#### Alternatives
+
+Signature schemes that don't use elliptic curves trade size against assumptions. The gas column assumes each scheme's key and signature count as calldata under EIP-7623, and leaves out verification:
+
+| Scheme | Signature | Public key in transaction | Gas per transfer | Security assumption |
+|---|---|---|---|---|
+| secp256k1 ECDSA | 65 bytes | none, recovered | 21,000 | Elliptic-curve discrete log |
+| Falcon-512 | about 666 bytes | 897 bytes | about 84,000 | NTRU lattices |
+| ML-DSA-44 | 2,420 bytes | 1,312 bytes | about 170,000 | Module lattices |
+| leanSPHINCS | 7,740 bytes | 32 bytes | about 332,000 | Keccak only |
+
+Lattice schemes cut the cost by half or more. They add assumptions that are younger than hash functions. Falcon's floating-point signing is also hard to implement in constant time. Stateful hash-based schemes, such as XMSS, have smaller signatures. But a signer who reuses a one-time key loses security, which is unsafe for wallets restored from backup or used on several devices. leanSPHINCS pays in bytes for the most conservative assumption, a machine-checked bound and stateless signing.
+
+Aggregation, as in EIP-8288, removes most of the per-transaction signature cost. It is the expected path to lower fees, and is out of scope here.
+
 ## Backwards Compatibility
 
 This EIP adds a transaction type and changes no existing one.
@@ -176,7 +251,7 @@ This EIP pins the instance at leanVM commit `1fa345a96d388d247e2ca0f110479b9ac32
 
 ### Denial of service
 
-A node verifies the signature before it accepts or relays the transaction. The verification takes 515 Keccak permutations, which is comparable to the cost of ECDSA recovery. The larger transaction size uses the existing transaction-pool and gossip size limits.
+A node verifies the signature before it accepts or relays the transaction. The verification takes 515 Keccak permutations, which is a few times the cost of ECDSA recovery but the same order of magnitude. The larger transaction size uses the existing transaction-pool and gossip size limits.
 
 ### Address collisions
 
